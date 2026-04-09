@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>DINO ∞</title>
+<style>
+  :root {
+    --ink: #1a1a1a;
+    --paper: #f4f1ea;
+    --accent: #ff5b3a;
+  }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    position: fixed; inset: 0;
+    display: grid; place-items: center;
+  }
+  canvas {
+    width: min(96vw, 1100px);
+    height: min(60vh, 420px);
+    image-rendering: pixelated;
+    border-radius: 6px;
+  }
+  .hud {
+    position: fixed; top: 18px; left: 0; right: 0;
+    display: flex; justify-content: space-between;
+    padding: 0 28px;
+    font-size: 13px; letter-spacing: 0.18em;
+    text-transform: uppercase;
+    pointer-events: none;
+    mix-blend-mode: difference;
+    color: #fff;
+  }
+  .hud .right { text-align: right; }
+  .hud b { color: var(--accent); font-weight: 600; }
+  .hint {
+    position: fixed; bottom: 18px; left: 0; right: 0;
+    text-align: center; font-size: 11px;
+    letter-spacing: 0.25em; opacity: 0.5;
+    text-transform: uppercase;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap"><canvas id="game" width="1100" height="420"></canvas></div>
+  <div class="hud">
+    <div>DINO <b>∞</b></div>
+    <div class="right">SCORE <b id="score">0000</b> · BEST <b id="best">0000</b> · ×<b id="mult">1</b></div>
+  </div>
+  <div class="hint">space / ↑ jump (×2)  ·  ↓ duck  ·  R restart</div>
+
+<script>
+(() => {
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  const W = cvs.width, H = cvs.height;
+  const GROUND = H - 70;
+
+  const scoreEl = document.getElementById('score');
+  const bestEl  = document.getElementById('best');
+  const multEl  = document.getElementById('mult');
+  let best = +(localStorage.getItem('dino_best') || 0);
+  bestEl.textContent = String(best).padStart(4, '0');
+
+  // ── input ────────────────────────────────────────────────
+  const keys = { jump: false, duck: false };
+  addEventListener('keydown', e => {
+    if (e.code === 'Space' || e.code === 'ArrowUp') { keys.jump = true; e.preventDefault(); }
+    if (e.code === 'ArrowDown') { keys.duck = true; e.preventDefault(); }
+    if (e.code === 'KeyR') reset();
+  });
+  addEventListener('keyup', e => {
+    if (e.code === 'Space' || e.code === 'ArrowUp') keys.jump = false;
+    if (e.code === 'ArrowDown') keys.duck = false;
+  });
+  addEventListener('pointerdown', () => keys.jump = true);
+  addEventListener('pointerup',   () => keys.jump = false);
+
+  // ── state ────────────────────────────────────────────────
+  let dino, obstacles, particles, dunes, t, speed, score, mult, comboTimer, alive, shake, dayPhase;
+  let inkStyle = '#1a1a1a';
+
+  function reset() {
+    dino = { x: 120, y: GROUND, vy: 0, w: 44, h: 48, jumps: 0, ducking: false, jumpHeld: false };
+    obstacles = [];
+    particles = [];
+    dunes = [
+      { x: 0, y: GROUND + 20, amp: 60, speed: 0.15, depth: 0 },
+      { x: 0, y: GROUND + 40, amp: 40, speed: 0.35, depth: 1 },
+    ];
+    t = 0; speed = 4; score = 0; mult = 1; comboTimer = 0;
+    alive = true; shake = 0; dayPhase = 0;
+  }
+  reset();
+
+  // ── physics constants ────────────────────────────────────
+  const GRAV = 0.9;
+  const JUMP_V = -15;
+  const JUMP_V2 = -12; // double jump weaker
+
+  // ── update ───────────────────────────────────────────────
+  function update(dt) {
+    if (!alive) {
+      if (keys.jump) reset();
+      return;
+    }
+    t += dt;
+    dayPhase = (1 - Math.cos(t * 0.00005)) / 2; // 0..1 — starts at 0 (day), full cycle ~2 min
+
+    // difficulty curve — see TODO below
+    speed = difficulty(t, score);
+
+    // dino jump
+    if (keys.jump && !dino.jumpHeld) {
+      if (dino.y >= GROUND) { dino.vy = JUMP_V; dino.jumps = 1; spawnDust(dino.x, GROUND); }
+      else if (dino.jumps < 2) { dino.vy = JUMP_V2; dino.jumps = 2; spawnDust(dino.x, dino.y + dino.h); }
+      dino.jumpHeld = true;
+    }
+    if (!keys.jump) dino.jumpHeld = false;
+    dino.ducking = keys.duck && dino.y >= GROUND;
+
+    dino.vy += GRAV;
+    dino.y += dino.vy;
+    if (dino.y > GROUND) { dino.y = GROUND; dino.vy = 0; dino.jumps = 0; }
+
+    // trail particles
+    if (Math.random() < 0.4) particles.push({
+      x: dino.x, y: dino.y + (dino.ducking ? 10 : -dino.h/2),
+      vx: -speed * 0.3, vy: (Math.random() - 0.5) * 0.4,
+      life: 30, max: 30, r: 2 + Math.random() * 2
+    });
+
+    // spawn obstacles
+    if (obstacles.length === 0 || (W - obstacles[obstacles.length - 1].x) > 220 + Math.random() * 260) {
+      const r = Math.random();
+      if (r < 0.65) {
+        const big = Math.random() < 0.4;
+        obstacles.push({ type: 'cactus', x: W + 20, y: GROUND, w: big ? 26 : 18, h: big ? 56 : 40 });
+      } else {
+        const heights = [GROUND - 80, GROUND - 40, GROUND - 10];
+        obstacles.push({ type: 'bird', x: W + 20, y: heights[(Math.random()*3)|0], w: 40, h: 24, flap: 0 });
+      }
+    }
+
+    // move + collide
+    for (const o of obstacles) {
+      o.x -= speed;
+      if (o.type === 'bird') o.flap += dt * 0.012;
+      if (collide(dino, o)) die();
+    }
+    obstacles = obstacles.filter(o => o.x + o.w > -20);
+
+    // particles
+    for (const p of particles) { p.x += p.vx; p.y += p.vy; p.life--; }
+    particles = particles.filter(p => p.life > 0);
+
+    // dunes
+    for (const d of dunes) d.x -= speed * d.speed;
+
+    // score & combo
+    score += 0.15 * mult;
+    comboTimer -= dt;
+    if (comboTimer <= 0) mult = 1;
+    if (shake > 0) shake *= 0.85;
+
+    scoreEl.textContent = String(Math.floor(score)).padStart(4, '0');
+    multEl.textContent  = mult.toFixed(0);
+  }
+
+  function spawnDust(x, y) {
+    for (let i = 0; i < 8; i++) particles.push({
+      x, y, vx: -2 - Math.random() * 2, vy: -Math.random() * 3,
+      life: 25, max: 25, r: 2 + Math.random() * 2
+    });
+  }
+
+  function collide(d, o) {
+    // forgiveness padding — shrinks hitboxes so visual grazes don't count
+    const PAD_X = 6, PAD_Y = 6;
+    const dh = d.ducking ? 26 : d.h;
+    const dx = d.x + PAD_X;
+    const dw = d.w - PAD_X * 2;
+    const dy = d.y - dh + PAD_Y;
+    const dhh = dh - PAD_Y * 2;
+    const ox = o.x + PAD_X;
+    const ow = o.w - PAD_X * 2;
+    const oy = o.y - o.h + PAD_Y;
+    const oh = o.h - PAD_Y * 2;
+    return dx < ox + ow && dx + dw > ox && dy < oy + oh && dy + dhh > oy;
+  }
+
+  function die() {
+    if (!alive) return;
+    alive = false; shake = 14;
+    if (Math.floor(score) > best) {
+      best = Math.floor(score);
+      localStorage.setItem('dino_best', best);
+      bestEl.textContent = String(best).padStart(4, '0');
+    }
+  }
+
+  // bump combo when narrowly clearing an obstacle
+  function checkCombo() {
+    for (const o of obstacles) {
+      if (!o.scored && o.x + o.w < dino.x) {
+        o.scored = true;
+        if (dino.y < GROUND - 40) { mult = Math.min(mult + 1, 9); comboTimer = 1500; }
+      }
+    }
+  }
+
+  // ── render ───────────────────────────────────────────────
+  function render() {
+    // day/night background
+    const sky = lerpColor([244,241,234], [26,26,40], dayPhase);
+    ctx.fillStyle = `rgb(${sky.join(',')})`;
+    ctx.fillRect(0, 0, W, H);
+
+    // ink: hard switch based on sky luminance — guarantees contrast, no gray mush
+    const skyLum = (sky[0] + sky[1] + sky[2]) / 3;
+    inkStyle = skyLum > 140 ? '#1a1a1a' : '#f4f1ea';
+
+    ctx.save();
+    if (shake > 0.5) ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+
+    // sun / moon
+    const cy = 90 + dayPhase * 60;
+    ctx.fillStyle = dayPhase < 0.5 ? '#ffb84d' : '#e8e6df';
+    ctx.beginPath(); ctx.arc(W - 140, cy, 26, 0, Math.PI*2); ctx.fill();
+
+    // dunes (parallax)
+    for (const d of dunes) drawDune(d);
+
+    // ground line
+    ctx.strokeStyle = inkStyle;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, GROUND + 1); ctx.lineTo(W, GROUND + 1); ctx.stroke();
+
+    // ground ticks
+    ctx.fillStyle = inkStyle;
+    for (let i = 0; i < 60; i++) {
+      const x = ((i * 60) - (t * speed * 0.06) % 60);
+      ctx.fillRect(x, GROUND + 6, 14, 2);
+    }
+
+    // particles
+    for (const p of particles) {
+      ctx.globalAlpha = p.life / p.max;
+      ctx.fillStyle = inkStyle;
+      ctx.fillRect(p.x, p.y, p.r, p.r);
+    }
+    ctx.globalAlpha = 1;
+
+    // obstacles
+    for (const o of obstacles) drawObstacle(o);
+
+    // dino
+    drawDino(dino);
+
+    // game over
+    if (!alive) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = '600 42px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('EXTINCT', W/2, H/2 - 6);
+      ctx.font = '12px ui-monospace, monospace';
+      ctx.fillText('press space to restart', W/2, H/2 + 22);
+    }
+
+    ctx.restore();
+  }
+
+  function drawDune(d) {
+    // dunes shift with day phase so they stay visible against sky
+    const day = lerpColor([217,211,196], [189,182,163], d.depth || 0);
+    const night = lerpColor([60,60,80], [40,40,58], d.depth || 0);
+    const c = lerpColor(day, night, dayPhase);
+    ctx.fillStyle = `rgb(${c.join(',')})`;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 12) {
+      const y = d.y + Math.sin((x + d.x) * 0.008) * d.amp * 0.3
+                    + Math.sin((x + d.x) * 0.003) * d.amp * 0.6;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+  }
+
+  function drawDino(d) {
+    ctx.fillStyle = inkStyle;
+    const h = d.ducking ? 26 : d.h;
+    const y = d.y - h;
+    ctx.fillRect(d.x, y, d.w, h);
+    // eye
+    ctx.fillStyle = '#f4f1ea';
+    ctx.fillRect(d.x + d.w - 10, y + 6, 4, 4);
+    // accent stripe
+    ctx.fillStyle = '#ff5b3a';
+    ctx.fillRect(d.x, y + h - 6, d.w, 2);
+    // legs animate
+    if (d.y >= GROUND) {
+      const leg = Math.floor(t / 80) % 2;
+      ctx.fillStyle = inkStyle;
+      ctx.fillRect(d.x + 6, d.y, 6, leg ? 4 : 8);
+      ctx.fillRect(d.x + d.w - 14, d.y, 6, leg ? 8 : 4);
+    }
+  }
+
+  function drawObstacle(o) {
+    ctx.fillStyle = inkStyle;
+    if (o.type === 'cactus') {
+      ctx.fillRect(o.x, o.y - o.h, o.w, o.h);
+      ctx.fillRect(o.x - 6, o.y - o.h * 0.6, 6, 10);
+      ctx.fillRect(o.x + o.w, o.y - o.h * 0.7, 6, 10);
+    } else {
+      const flap = Math.sin(o.flap) > 0 ? -6 : 6;
+      ctx.fillRect(o.x, o.y - o.h, o.w, o.h * 0.5);
+      ctx.fillRect(o.x + 4, o.y - o.h + flap, o.w - 8, 4);
+    }
+  }
+
+  function lerpColor(a, b, t) {
+    return a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  }
+
+  // ── difficulty ───────────────────────────────────────────
+  // TODO(you): implement this. See the message in the chat.
+  function difficulty(elapsedMs, score) {
+    const MIN = 4;      // gentle start
+    const MAX = 13;     // playable cap
+    const WARMUP = 5000;    // 5s grace period — speed barely moves
+    const TAU = 45000;      // ~45s to reach ~63% of the ramp, ~90s to ~86%
+    const t = Math.max(0, elapsedMs - WARMUP);
+    return MIN + (MAX - MIN) * (1 - Math.exp(-t / TAU));
+  }
+
+  // ── loop ─────────────────────────────────────────────────
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(now - last, 33);
+    last = now;
+    update(dt);
+    checkCombo();
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
