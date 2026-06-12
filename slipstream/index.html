@@ -257,7 +257,9 @@ const Sound = {
     this.tone(130, { dur: 0.55, type: 'sawtooth', vol: 0.38, slide: -80 });
     this.tone(900, { dur: 0.3, type: 'sawtooth', vol: 0.18, slide: -700 });
   },
-  slip()   { this.tone(480, { dur: 0.22, type: 'sine', vol: 0.24, slide: 1400 }); },
+  jump()   { this.tone(300, { dur: 0.32, type: 'sine', vol: 0.26, slide: 650 });
+             this.tone(140, { dur: 0.2, type: 'sawtooth', vol: 0.18, slide: 120 }); },
+  land()   { this.tone(120, { dur: 0.09, type: 'square', vol: 0.18, slide: -40 }); },
   rankup() { [0,4,7,12].forEach((s,i)=>this.tone(440*Math.pow(2,(61+s-69)/12),{dur:0.4,type:'triangle',vol:0.3,when:i*0.12})); },
   crash()  {
     this.tone(90, { dur: 0.8, type: 'sawtooth', vol: 0.5, slide: -55 });
@@ -581,7 +583,7 @@ function fire() {
   state.ammo--;
   const m = new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true,
     opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }));
-  m.position.set(state.shipX, 0.3, -2.5);
+  m.position.set(state.shipX, state.shipY + 0.3, -2.5);
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: 0xfb7185, transparent: true,
     opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
   glow.scale.set(3, 3, 1);
@@ -612,19 +614,28 @@ function blastHazard(o, b) {
 }
 function clearBomb() { state.bombT = -1; bombRing.material.opacity = 0; }
 
-/* ---------------- slip roll ----------------
-   The skill move for sealed roads: a 0.28s barrel roll of
-   intangibility on a 2.2s cooldown. Time it as the jaws close. */
-const SLIP_DUR = 0.28, SLIP_CD = 2.2;
-function slip() {
-  if (state.mode !== 'play' || state.slipCD > 0) return;
-  state.slipT = SLIP_DUR;
-  state.slipCD = SLIP_CD;
-  state.slips++;
-  Sound.slip();
-  burst(state.shipX, 0.4, 1, 16, 0x67e8f9, 12);
+/* ---------------- jump ----------------
+   The skill move for sealed roads: a mini-turbo hop. The arc clears
+   wall height for ~0.9s, but altitude is the only thing protecting
+   you — descend onto a fresh block and you flatline. Watch the shadow. */
+const JUMP_DUR = 0.9, JUMP_CD = 2.6, JUMP_H = 7.6, JUMP_TURBO = 1.22;
+function jump() {
+  if (state.mode !== 'play' || state.jumpCD > 0) return;
+  state.jumpT = JUMP_DUR;
+  state.jumpCD = JUMP_CD;
+  state.jumps++;
+  Sound.jump();
+  burst(state.shipX, 0.2, 2, 18, 0x67e8f9, 12);
+  state.camKick = 1.2;
   try { navigator.vibrate && navigator.vibrate(14); } catch (e) {}
 }
+/* drop shadow — the landing-spot readout */
+const shadow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: GLOW, color: 0x000000, transparent: true, opacity: 0, depthWrite: false,
+}));
+shadow.scale.set(2.6, 2.6, 1);
+shadow.position.set(0, -1.25, 0);
+scene.add(shadow);
 function clearBolts() {
   for (const b of bolts) if (b.mesh) scene.remove(b.mesh);
   bolts = [];
@@ -802,7 +813,7 @@ const state = {
   powers: { magnet: 0, overdrive: 0, phase: 0, x2: 0 },
   grazes: 0, gates: 0, orbs: 0, orbStreak: 0, maxMult: 1, powersUsed: 0, checkpoints: 0,
   ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0, bombAnnounced: false,
-  slipT: 0, slipCD: 0, slips: 0,
+  jumpT: 0, jumpCD: 0, jumps: 0, leaps: 0, shipY: 0,
   sector: 0, time: 0, timeScale: 1,
   nextSpawn: 130, nextPowerAt: 450, patternCount: 0,
   crashT: 0, countT: 0, shake: 0, killer: null,
@@ -820,7 +831,7 @@ function resetRun() {
     powers: { magnet: 0, overdrive: 0, phase: 0, x2: 0 },
     grazes: 0, gates: 0, orbs: 0, orbStreak: 0, maxMult: 1, powersUsed: 0, checkpoints: 0,
     ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0, bombAnnounced: bombUnlocked(),
-    slipT: 0, slipCD: 0, slips: 0,
+    jumpT: 0, jumpCD: 0, jumps: 0, leaps: 0, shipY: 0,
     sector: 0, time: 0, timeScale: 1,
     nextSpawn: 130, nextPowerAt: 450, patternCount: 0,
     crashT: 0, shake: 0, killer: null,
@@ -966,7 +977,7 @@ addEventListener('keydown', (e) => {
   } else if (state.mode === 'play') {
     if (k === 'Escape') showPause();
     else if (k.toLowerCase() === 'b') bomb();
-    else if (k.toLowerCase() === 'w' || k === 'ArrowUp') slip();
+    else if (k.toLowerCase() === 'w' || k === 'ArrowUp') jump();
   } else if (state.mode === 'pause') {
     if (k === 'Escape' || k === 'Enter') resume();
     else if (k.toLowerCase() === 'r') resetRun();
@@ -1059,8 +1070,8 @@ function showHelp() {
   show(`
     <h1 class="logo" style="font-size:30px;letter-spacing:8px">HOW TO FLY</h1>
     <div class="help" style="margin-top:24px">
-      <b>A / D · ← → · mouse</b> — steer&nbsp;&nbsp;&nbsp;<b>SPACE / SHIFT</b> — boost&nbsp;&nbsp;&nbsp;<b>W / ↑</b> — slip roll&nbsp;&nbsp;&nbsp;<b>S</b> — railgun&nbsp;&nbsp;&nbsp;<b>B</b> — bomb&nbsp;&nbsp;&nbsp;<b>ESC</b> — pause&nbsp;&nbsp;&nbsp;<b>[ ]</b> — volume<br><br>
-      <span class="cy">SLIP ROLL</span> — 0.3s barrel roll of intangibility, 2.2s cooldown. when blocks seal the road, roll through the closing jaw — timed right it pays +80 and bends time<br>
+      <b>A / D · ← → · mouse</b> — steer&nbsp;&nbsp;&nbsp;<b>SPACE / SHIFT</b> — boost&nbsp;&nbsp;&nbsp;<b>W / ↑</b> — jump&nbsp;&nbsp;&nbsp;<b>S</b> — railgun&nbsp;&nbsp;&nbsp;<b>B</b> — bomb&nbsp;&nbsp;&nbsp;<b>ESC</b> — pause&nbsp;&nbsp;&nbsp;<b>[ ]</b> — volume<br><br>
+      <span class="cy">JUMP</span> — a mini-turbo hop over the wall ahead (LEAP +70 per block cleared), 2.6s cooldown. only altitude protects you: land on a fresh block and you flatline — watch your shadow<br>
       <span class="am">BOMB</span> — unlocks at ${BOMB_UNLOCK.toLocaleString()} lifetime points <span class="dimc">(you: ${Math.min(save.life.totalScore, BOMB_UNLOCK).toLocaleString()})</span>. once earned, a full boost bar arms it: B trades the whole bar for a shockwave that levels everything ahead<br>
       <span class="em">GRAZE</span> — shave past hazards: bends time, builds your chain ×multiplier, charges boost<br>
       <span class="cy">GATES</span> — thread wall gaps for big chain jumps · <span class="em">orbs</span> trace the safe line through patterns<br>
@@ -1139,7 +1150,7 @@ function showResults() {
       <tr><td>score</td><td><b style="font-size:17px">${Math.round(state.score).toLocaleString()}</b>${state.isNewBest ? ' <span class="am">★ new best</span>' : ' <span class="dimc">(best ' + save.best.score.toLocaleString() + ')</span>'}</td></tr>
       <tr><td>distance</td><td>${Math.round(state.dist).toLocaleString()}m · ${sectorName(state.sector)}</td></tr>
       <tr><td>top speed</td><td>${Math.round(state.topSpeed * 3.6)} km/h</td></tr>
-      <tr><td>grazes</td><td class="em">${state.grazes}${state.slips ? ' · <span class="cy">' + state.slips + ' slip roll' + (state.slips > 1 ? 's' : '') + '</span>' : ''}</td></tr>
+      <tr><td>grazes</td><td class="em">${state.grazes}${state.leaps ? ' · <span class="cy">' + state.leaps + ' leap' + (state.leaps > 1 ? 's' : '') + '</span>' : ''}</td></tr>
       <tr><td>gates · orbs · checkpoints</td><td>${state.gates} · ${state.orbs} · ${state.checkpoints}</td></tr>
       <tr><td>max multiplier</td><td class="cy">×${state.maxMult}</td></tr>
       <tr><td>powers used</td><td>${state.powersUsed}${state.blasts ? ' · <span style="color:#fb7185">' + state.blasts + ' walls blasted</span>' : ''}${state.bombs ? ' · <span class="am">' + state.bombs + ' bomb' + (state.bombs > 1 ? 's' : '') + '</span>' : ''}</td></tr>
@@ -1187,9 +1198,9 @@ function updateHUD() {
   blabelEl.textContent = armed ? 'BOMB READY · B' : 'B O O S T';
   blabelEl.className = armed ? 'ready' : '';
   shieldEl.innerHTML = (state.shield ? 'shield ◉' : 'shield —') +
-    ' &nbsp;·&nbsp; ' + (state.slipCD <= 0
-      ? '<span style="color:var(--cy)">slip ◉ W</span>'
-      : '<span style="color:var(--dim)">slip ' + state.slipCD.toFixed(1) + '</span>');
+    ' &nbsp;·&nbsp; ' + (state.jumpCD <= 0
+      ? '<span style="color:var(--cy)">jump ◉ W</span>'
+      : '<span style="color:var(--dim)">jump ' + state.jumpCD.toFixed(1) + '</span>');
   shieldEl.className = 'card' + (state.shield ? ' on' : '');
   const secFrac = (state.dist % SECTOR_LEN) / SECTOR_LEN;
   secbarEl.style.width = (secFrac * 100).toFixed(1) + '%';
@@ -1225,16 +1236,10 @@ function applyPower(kind, ox, oz) {
 
 /* hit shared by boxes & rotators: returns true if run ended */
 function hazardHit(o, ox, oz) {
-  if (state.powers.phase > 0 || state.slipT > 0) {
+  if (state.powers.phase > 0) {
     if (!o.passed) {
       o.passed = true; state.grazes++;
-      if (state.powers.phase > 0) {
-        addChain(1, 0xa78bfa, new THREE.Vector3(ox, 2.2, 4), 'PHASE', 50);
-      } else {
-        addChain(1, 0x67e8f9, new THREE.Vector3(ox, 2.2, 4), 'SLIP', 80);
-        state.timeScale = 0.45;
-        burst(state.shipX, 0.5, 0, 24, 0x67e8f9, 16);
-      }
+      addChain(1, 0xa78bfa, new THREE.Vector3(ox, 2.2, 4), 'PHASE', 50);
     }
     return false;
   }
@@ -1296,7 +1301,7 @@ function update(rdt) {
   const od = state.powers.overdrive > 0;
   state.boosting = od || ((keys[' '] || keys['shift']) && state.boost > 1);
   if (state.boosting && !od) state.boost = Math.max(0, state.boost - 30 * dt);
-  const v = state.speed * (state.boosting ? 1.55 : 1);
+  const v = state.speed * (state.boosting ? 1.55 : 1) * (state.jumpT > 0 ? JUMP_TURBO : 1);
   state.topSpeed = Math.max(state.topSpeed, v);
   state.dist += v * dt;
   state.score += v * dt * 0.1 * totalMult();
@@ -1323,14 +1328,24 @@ function update(rdt) {
   state.targetX = THREE.MathUtils.clamp(state.targetX, -TRACK, TRACK);
   state.shipX += (state.targetX - state.shipX) * Math.min(1, dt * 9);
   ship.position.x = state.shipX;
-  state.slipT = Math.max(0, state.slipT - dt);
-  state.slipCD = Math.max(0, state.slipCD - dt);
-  if (state.slipT > 0) {       // barrel roll: full 360 over the slip window
-    ship.rotation.z = (1 - state.slipT / SLIP_DUR) * Math.PI * 2;
-  } else {
-    ship.rotation.z = THREE.MathUtils.clamp((state.shipX - state.targetX) * 0.22, -0.55, 0.55);
+  const wasAirborne = state.jumpT > 0;
+  state.jumpT = Math.max(0, state.jumpT - dt);
+  state.jumpCD = Math.max(0, state.jumpCD - dt);
+  const jt = state.jumpT > 0 ? 1 - state.jumpT / JUMP_DUR : 0;   // arc progress 0..1
+  state.shipY = 4 * JUMP_H * jt * (1 - jt);
+  if (wasAirborne && state.jumpT <= 0) {                          // touchdown
+    Sound.land();
+    state.shake = Math.max(state.shake, 2);
+    burst(state.shipX, 0, 1.5, 10, sectorDef(state.sector).hex, 8);
   }
+  ship.position.y = state.shipY;
+  ship.rotation.x = state.jumpT > 0 ? -(1 - 2 * jt) * 0.5 : 0;    // pitch up, then nose down
+  ship.rotation.z = THREE.MathUtils.clamp((state.shipX - state.targetX) * 0.22, -0.55, 0.55);
   ship.rotation.y = (state.shipX - state.targetX) * 0.04;
+  shadow.position.x = state.shipX;
+  shadow.material.opacity = state.jumpT > 0 ? Math.max(0.12, 0.5 - state.shipY * 0.04) : 0;
+  const shs = 2.6 + state.shipY * 0.22;
+  shadow.scale.set(shs, shs, 1);
 
   // bomb unlock moment
   if (!state.bombAnnounced && bombUnlocked()) {
@@ -1342,12 +1357,12 @@ function update(rdt) {
   shieldMesh.visible = state.shield;
   if (state.shield) shieldMesh.rotation.y += dt * 1.5;
 
-  // trail (denser afterimage while slipping)
+  // trail (denser while airborne — turbo afterimage)
   trailT -= dt;
   if (trailT <= 0) {
-    trailT = state.slipT > 0 ? 0.008 : 0.022;
+    trailT = state.jumpT > 0 ? 0.01 : 0.022;
     const t = trail[trailHead = (trailHead + 1) % trail.length];
-    t.s.position.set(state.shipX, 0, 2.1);
+    t.s.position.set(state.shipX, state.shipY, 2.1);
     t.s.material.color.setHex(state.boosting ? 0x67e8f9 : sectorDef(state.sector).hex);
     t.life = 0.45;
   }
@@ -1425,10 +1440,17 @@ function update(rdt) {
 
     if (o.type === 'box') {
       if (Math.abs(oz) < o.hd + 1.7 && Math.abs(ox - state.shipX) < o.hw + SHIP_R) {
-        if (hazardHit(o, ox, oz)) return;
+        const topY = o.mesh.scale.y - 1.2;          // box top edge
+        if (state.shipY - 0.5 > topY) {             // sailing over it
+          if (!o.jumped) {
+            o.jumped = true; state.leaps++;
+            addChain(1, 0x67e8f9, new THREE.Vector3(ox, topY + 2, 4), 'LEAP', 70);
+            state.boost = Math.min(100, state.boost + 10);
+          }
+        } else if (hazardHit(o, ox, oz)) return;    // too low — includes bad landings
       } else if (!o.passed && oz > 2.5) {
         o.passed = true;
-        const clearance = Math.abs(ox - state.shipX) - (o.hw + SHIP_R);
+        const clearance = o.jumped ? 99 : Math.abs(ox - state.shipX) - (o.hw + SHIP_R);
         if (clearance < 2.6) {
           state.grazes++;
           state.timeScale = 0.42;
@@ -1439,7 +1461,7 @@ function update(rdt) {
         }
       }
     } else if (o.type === 'rotator') {
-      if (Math.abs(oz) < 1.6) {
+      if (Math.abs(oz) < 1.6 && state.shipY < 2.0) {
         // arm is a line through (cx, oz) at angle theta in the xz plane
         const dx = state.shipX - o.cx, dz = -oz;
         const along = Math.abs(dx * Math.cos(o.theta) + dz * Math.sin(o.theta));
@@ -1465,7 +1487,7 @@ function update(rdt) {
         }
       }
     } else if (o.type === 'orb') {
-      if (Math.abs(oz) < o.hd && Math.abs(ox - state.shipX) < o.hw) {
+      if (Math.abs(oz) < o.hd && Math.abs(ox - state.shipX) < o.hw && state.shipY < 2.6) {
         o.dead = true; scene.remove(o.mesh);
         state.orbs++; state.orbStreak++;
         state.boost = Math.min(100, state.boost + 6);
@@ -1474,7 +1496,7 @@ function update(rdt) {
         Sound.orb(state.orbStreak);
       }
     } else if (o.type === 'power') {
-      if (Math.abs(oz) < o.hd && Math.abs(ox - state.shipX) < o.hw) {
+      if (Math.abs(oz) < o.hd && Math.abs(ox - state.shipX) < o.hw && state.shipY < 2.6) {
         o.dead = true; scene.remove(o.mesh);
         applyPower(o.kind, ox, oz);
       }
@@ -1519,7 +1541,7 @@ function render(rdt) {
   const sx = state.mode === 'crash' ? 0 : state.shipX;
   camera.position.x += (sx * 0.55 - camera.position.x) * Math.min(1, rdt * 6);
   state.camKick *= Math.pow(0.0004, rdt);   // recoil punch decays fast
-  camera.position.y = 5.4; camera.position.z = 10 + state.camKick;
+  camera.position.y = 5.4 + state.shipY * 0.3; camera.position.z = 10 + state.camKick;
   if (state.shake > 0.05) {
     camera.position.x += (Math.random() - 0.5) * state.shake * 0.12;
     camera.position.y += (Math.random() - 0.5) * state.shake * 0.12;
@@ -1544,7 +1566,7 @@ function loop(now) {
 
 showMenu();
 requestAnimationFrame(loop);
-window.__slip = { state, save, getObstacles: () => obstacles, crash, resetRun, applyPower, persist, showResults, bomb, fire, slip };
+window.__slip = { state, save, getObstacles: () => obstacles, crash, resetRun, applyPower, persist, showResults, bomb, fire, jump };
 </script>
 </body>
 </html>

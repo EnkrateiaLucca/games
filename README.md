@@ -17,8 +17,9 @@ shaving past hazards bends time, builds your chain multiplier and charges boost.
 - **Bomb**: earned at 50,000 lifetime points — once unlocked, a full boost bar
   arms it and B trades the whole bar for a shockwave that chain-detonates
   everything ahead (the cornered-escape hatch)
-- **Slip roll**: W/↑ — a 0.3s barrel roll of intangibility on a 2.2s cooldown;
-  the skill move for ghosting through blocks that seal the entire road
+- **Jump**: W/↑ — a mini-turbo hop over the wall ahead on a 2.6s cooldown.
+  Only altitude protects you: misjudge the arc and you land on the next
+  block. Each block cleared mid-air pays a LEAP bonus.
 - **Rank/XP progression** (DRIFTER → SINGULAR), local **top-10 leaderboard**,
   lifetime **metrics** including what kills you most
 - Checkpoint rings at sector borders, orb trails marking the safe line,
