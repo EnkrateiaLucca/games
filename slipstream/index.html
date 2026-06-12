@@ -746,6 +746,7 @@ function resetRun() {
   countEl.textContent = '';
   overlay.classList.add('hidden');
   document.body.classList.add('playing');
+  lockPointer();
 }
 
 /* ---------------- sectors ---------------- */
@@ -833,6 +834,7 @@ function crash(killer) {
   burst(state.shipX, 0.5, 0, 160, sectorDef(state.sector).hex, 26);
   shockT = 0;
   shockwave.position.set(state.shipX, 0.3, 0);
+  unlockPointer();
   Sound.crash();
   // bookkeeping
   const L = save.life;
@@ -884,10 +886,31 @@ addEventListener('keydown', (e) => {
   if (k === ']') Sound.setVol(Math.min(1, +(save.settings.vol + 0.05).toFixed(2)));
 });
 addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+/* Pointer lock keeps the cursor captured during play so steering never
+   slides off the window. Steering uses relative motion while locked,
+   absolute position as a fallback when lock is unavailable. */
+function lockPointer() {
+  try { renderer.domElement.requestPointerLock?.(); } catch (e) {}
+}
+function unlockPointer() {
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+}
+document.addEventListener('pointerlockchange', () => {
+  // browser exits lock on Esc without delivering the keydown — treat as pause
+  if (!document.pointerLockElement && state.mode === 'play') showPause();
+});
+document.addEventListener('pointerlockerror', () => {});
 addEventListener('mousemove', (e) => {
-  if (state.mode !== 'play') return;
-  state.targetX = THREE.MathUtils.clamp((e.clientX / innerWidth * 2 - 1) * (TRACK + 2), -TRACK, TRACK);
+  if (state.mode !== 'play' && state.mode !== 'countdown') return;
+  if (document.pointerLockElement) {
+    state.targetX = THREE.MathUtils.clamp(state.targetX + e.movementX * (TRACK * 2.4 / innerWidth), -TRACK, TRACK);
+  } else {
+    state.targetX = THREE.MathUtils.clamp((e.clientX / innerWidth * 2 - 1) * (TRACK + 2), -TRACK, TRACK);
+  }
   mouseActiveT = state.time;
+});
+addEventListener('mousedown', () => {
+  if ((state.mode === 'play' || state.mode === 'countdown') && !document.pointerLockElement) lockPointer();
 });
 addEventListener('blur', () => { if (state.mode === 'play') showPause(); });
 document.getElementById('ovbox').addEventListener('click', (e) => {
@@ -907,8 +930,8 @@ document.getElementById('ovbox').addEventListener('click', (e) => {
 const overlay = document.getElementById('overlay');
 const ovbox = document.getElementById('ovbox');
 const countEl = document.getElementById('count');
-function show(html) { ovbox.innerHTML = html; overlay.classList.remove('hidden'); document.body.classList.remove('playing'); }
-function resume() { state.mode = 'play'; overlay.classList.add('hidden'); document.body.classList.add('playing'); }
+function show(html) { ovbox.innerHTML = html; overlay.classList.remove('hidden'); document.body.classList.remove('playing'); unlockPointer(); }
+function resume() { state.mode = 'play'; overlay.classList.add('hidden'); document.body.classList.add('playing'); lockPointer(); }
 
 function rankBlock() {
   const lvl = rankLevel();
@@ -949,7 +972,8 @@ function showHelp() {
       sectors introduce hazards: pillars → sweepers → <span class="vi">pulse gates</span> → <span class="am">rotators</span> → <span class="rd">crushers</span> → tunnels — then it all loops, faster<br><br>
       ${Object.entries(POWER_DEFS).map(([k, d]) =>
         `<span style="color:${d.color}">${d.label}</span> — ${d.desc} <span class="dimc">(rank ${RANKS[d.rank].name})</span>`).join('<br>')}
-      <br><br>chain decays after 6s without action — keep hunting
+      <br><br>chain decays after 6s without action — keep hunting<br>
+      the mouse is captured while flying so it can't slide off the window — ESC releases it · click to recapture
     </div>
     <div class="menu"><button class="btn" data-act="menu"><b>ESC</b>BACK</button></div>`);
 }
