@@ -161,7 +161,7 @@ let save = {
   best: { score: 0, dist: 0 },
   board: [],
   life: { runs: 0, dist: 0, grazes: 0, orbs: 0, gates: 0, checkpoints: 0,
-          time: 0, bestChain: 0, powers: 0, deaths: {} },
+          time: 0, bestChain: 0, powers: 0, totalScore: 0, deaths: {} },
 };
 try {
   const d = JSON.parse(localStorage.getItem(SAVE_KEY));
@@ -175,7 +175,10 @@ try {
     }
   }
 } catch (e) {}
+save.life.totalScore = save.life.totalScore || 0;   // migrate older saves
 const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} };
+const BOMB_UNLOCK = 50000;
+function bombUnlocked() { return save.life.totalScore + (typeof state === 'undefined' ? 0 : state.score) >= BOMB_UNLOCK; }
 function rankLevel(xp = save.xp) { let l = 0; for (let i = 0; i < RANKS.length; i++) if (xp >= RANKS[i].xp) l = i; return l; }
 function unlockedPowers(level = rankLevel()) {
   return Object.keys(POWER_DEFS).filter(k => POWER_DEFS[k].rank <= level);
@@ -254,6 +257,7 @@ const Sound = {
     this.tone(130, { dur: 0.55, type: 'sawtooth', vol: 0.38, slide: -80 });
     this.tone(900, { dur: 0.3, type: 'sawtooth', vol: 0.18, slide: -700 });
   },
+  slip()   { this.tone(480, { dur: 0.22, type: 'sine', vol: 0.24, slide: 1400 }); },
   rankup() { [0,4,7,12].forEach((s,i)=>this.tone(440*Math.pow(2,(61+s-69)/12),{dur:0.4,type:'triangle',vol:0.3,when:i*0.12})); },
   crash()  {
     this.tone(90, { dur: 0.8, type: 'sawtooth', vol: 0.5, slide: -55 });
@@ -607,6 +611,20 @@ function blastHazard(o, b) {
   try { navigator.vibrate && navigator.vibrate([12, 25, 35]); } catch (e) {}
 }
 function clearBomb() { state.bombT = -1; bombRing.material.opacity = 0; }
+
+/* ---------------- slip roll ----------------
+   The skill move for sealed roads: a 0.28s barrel roll of
+   intangibility on a 2.2s cooldown. Time it as the jaws close. */
+const SLIP_DUR = 0.28, SLIP_CD = 2.2;
+function slip() {
+  if (state.mode !== 'play' || state.slipCD > 0) return;
+  state.slipT = SLIP_DUR;
+  state.slipCD = SLIP_CD;
+  state.slips++;
+  Sound.slip();
+  burst(state.shipX, 0.4, 1, 16, 0x67e8f9, 12);
+  try { navigator.vibrate && navigator.vibrate(14); } catch (e) {}
+}
 function clearBolts() {
   for (const b of bolts) if (b.mesh) scene.remove(b.mesh);
   bolts = [];
@@ -627,7 +645,7 @@ const BOMB_RANGE = 280, BOMB_SPEED = 300;
 const flashEl = document.getElementById('flash');
 function bomb() {
   if (state.mode !== 'play' || state.bombT >= 0) return;
-  if (state.boost < 100) { Sound.dry(); return; }
+  if (!bombUnlocked() || state.boost < 100) { Sound.dry(); return; }
   state.boost = 0;
   state.bombT = 0;
   state.bombs++;
@@ -783,7 +801,8 @@ const state = {
   shield: false,
   powers: { magnet: 0, overdrive: 0, phase: 0, x2: 0 },
   grazes: 0, gates: 0, orbs: 0, orbStreak: 0, maxMult: 1, powersUsed: 0, checkpoints: 0,
-  ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0,
+  ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0, bombAnnounced: false,
+  slipT: 0, slipCD: 0, slips: 0,
   sector: 0, time: 0, timeScale: 1,
   nextSpawn: 130, nextPowerAt: 450, patternCount: 0,
   crashT: 0, countT: 0, shake: 0, killer: null,
@@ -800,7 +819,8 @@ function resetRun() {
     boost: 0, boosting: false, shield: false,
     powers: { magnet: 0, overdrive: 0, phase: 0, x2: 0 },
     grazes: 0, gates: 0, orbs: 0, orbStreak: 0, maxMult: 1, powersUsed: 0, checkpoints: 0,
-    ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0,
+    ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0, bombAnnounced: bombUnlocked(),
+    slipT: 0, slipCD: 0, slips: 0,
     sector: 0, time: 0, timeScale: 1,
     nextSpawn: 130, nextPowerAt: 450, patternCount: 0,
     crashT: 0, shake: 0, killer: null,
@@ -909,6 +929,7 @@ function crash(killer) {
   Sound.crash();
   // bookkeeping
   const L = save.life;
+  L.totalScore += Math.round(state.score);
   L.runs++; L.dist += Math.round(state.dist); L.grazes += state.grazes;
   L.orbs += state.orbs; L.gates += state.gates; L.checkpoints += state.checkpoints;
   L.powers += state.powersUsed;
@@ -945,6 +966,7 @@ addEventListener('keydown', (e) => {
   } else if (state.mode === 'play') {
     if (k === 'Escape') showPause();
     else if (k.toLowerCase() === 'b') bomb();
+    else if (k.toLowerCase() === 'w' || k === 'ArrowUp') slip();
   } else if (state.mode === 'pause') {
     if (k === 'Escape' || k === 'Enter') resume();
     else if (k.toLowerCase() === 'r') resetRun();
@@ -1037,8 +1059,9 @@ function showHelp() {
   show(`
     <h1 class="logo" style="font-size:30px;letter-spacing:8px">HOW TO FLY</h1>
     <div class="help" style="margin-top:24px">
-      <b>A / D · ← → · mouse</b> — steer&nbsp;&nbsp;&nbsp;<b>SPACE / SHIFT</b> — boost&nbsp;&nbsp;&nbsp;<b>S</b> — fire railgun&nbsp;&nbsp;&nbsp;<b>B</b> — bomb&nbsp;&nbsp;&nbsp;<b>ESC</b> — pause&nbsp;&nbsp;&nbsp;<b>[ ]</b> — volume<br><br>
-      <span class="am">BOMB</span> — when the boost bar is full it arms: B trades the whole bar for a shockwave that levels everything ahead. your escape hatch when cornered<br>
+      <b>A / D · ← → · mouse</b> — steer&nbsp;&nbsp;&nbsp;<b>SPACE / SHIFT</b> — boost&nbsp;&nbsp;&nbsp;<b>W / ↑</b> — slip roll&nbsp;&nbsp;&nbsp;<b>S</b> — railgun&nbsp;&nbsp;&nbsp;<b>B</b> — bomb&nbsp;&nbsp;&nbsp;<b>ESC</b> — pause&nbsp;&nbsp;&nbsp;<b>[ ]</b> — volume<br><br>
+      <span class="cy">SLIP ROLL</span> — 0.3s barrel roll of intangibility, 2.2s cooldown. when blocks seal the road, roll through the closing jaw — timed right it pays +80 and bends time<br>
+      <span class="am">BOMB</span> — unlocks at ${BOMB_UNLOCK.toLocaleString()} lifetime points <span class="dimc">(you: ${Math.min(save.life.totalScore, BOMB_UNLOCK).toLocaleString()})</span>. once earned, a full boost bar arms it: B trades the whole bar for a shockwave that levels everything ahead<br>
       <span class="em">GRAZE</span> — shave past hazards: bends time, builds your chain ×multiplier, charges boost<br>
       <span class="cy">GATES</span> — thread wall gaps for big chain jumps · <span class="em">orbs</span> trace the safe line through patterns<br>
       <span style="color:#e8edf4">CHECKPOINTS</span> — fly the big ring at each sector border: +500 and full boost<br><br>
@@ -1116,7 +1139,7 @@ function showResults() {
       <tr><td>score</td><td><b style="font-size:17px">${Math.round(state.score).toLocaleString()}</b>${state.isNewBest ? ' <span class="am">★ new best</span>' : ' <span class="dimc">(best ' + save.best.score.toLocaleString() + ')</span>'}</td></tr>
       <tr><td>distance</td><td>${Math.round(state.dist).toLocaleString()}m · ${sectorName(state.sector)}</td></tr>
       <tr><td>top speed</td><td>${Math.round(state.topSpeed * 3.6)} km/h</td></tr>
-      <tr><td>grazes</td><td class="em">${state.grazes}</td></tr>
+      <tr><td>grazes</td><td class="em">${state.grazes}${state.slips ? ' · <span class="cy">' + state.slips + ' slip roll' + (state.slips > 1 ? 's' : '') + '</span>' : ''}</td></tr>
       <tr><td>gates · orbs · checkpoints</td><td>${state.gates} · ${state.orbs} · ${state.checkpoints}</td></tr>
       <tr><td>max multiplier</td><td class="cy">×${state.maxMult}</td></tr>
       <tr><td>powers used</td><td>${state.powersUsed}${state.blasts ? ' · <span style="color:#fb7185">' + state.blasts + ' walls blasted</span>' : ''}${state.bombs ? ' · <span class="am">' + state.bombs + ' bomb' + (state.bombs > 1 ? 's' : '') + '</span>' : ''}</td></tr>
@@ -1159,11 +1182,14 @@ function updateHUD() {
     '<br><b>' + Math.round(state.dist).toLocaleString() + 'm</b>' +
     '<br><b>' + Math.round(state.speed * 3.6 * (state.boosting ? 1.55 : 1)) + '</b> km/h';
   boostEl.style.width = state.boost + '%';
-  const armed = state.boost >= 100 && state.bombT < 0;
+  const armed = state.boost >= 100 && state.bombT < 0 && bombUnlocked();
   boostEl.className = armed ? 'armed' : state.boosting ? 'on' : '';
   blabelEl.textContent = armed ? 'BOMB READY · B' : 'B O O S T';
   blabelEl.className = armed ? 'ready' : '';
-  shieldEl.textContent = state.shield ? 'shield ◉' : 'shield —';
+  shieldEl.innerHTML = (state.shield ? 'shield ◉' : 'shield —') +
+    ' &nbsp;·&nbsp; ' + (state.slipCD <= 0
+      ? '<span style="color:var(--cy)">slip ◉ W</span>'
+      : '<span style="color:var(--dim)">slip ' + state.slipCD.toFixed(1) + '</span>');
   shieldEl.className = 'card' + (state.shield ? ' on' : '');
   const secFrac = (state.dist % SECTOR_LEN) / SECTOR_LEN;
   secbarEl.style.width = (secFrac * 100).toFixed(1) + '%';
@@ -1199,10 +1225,16 @@ function applyPower(kind, ox, oz) {
 
 /* hit shared by boxes & rotators: returns true if run ended */
 function hazardHit(o, ox, oz) {
-  if (state.powers.phase > 0) {
+  if (state.powers.phase > 0 || state.slipT > 0) {
     if (!o.passed) {
       o.passed = true; state.grazes++;
-      addChain(1, 0xa78bfa, new THREE.Vector3(ox, 2.2, 4), 'PHASE', 50);
+      if (state.powers.phase > 0) {
+        addChain(1, 0xa78bfa, new THREE.Vector3(ox, 2.2, 4), 'PHASE', 50);
+      } else {
+        addChain(1, 0x67e8f9, new THREE.Vector3(ox, 2.2, 4), 'SLIP', 80);
+        state.timeScale = 0.45;
+        burst(state.shipX, 0.5, 0, 24, 0x67e8f9, 16);
+      }
     }
     return false;
   }
@@ -1291,16 +1323,29 @@ function update(rdt) {
   state.targetX = THREE.MathUtils.clamp(state.targetX, -TRACK, TRACK);
   state.shipX += (state.targetX - state.shipX) * Math.min(1, dt * 9);
   ship.position.x = state.shipX;
-  ship.rotation.z = THREE.MathUtils.clamp((state.shipX - state.targetX) * 0.22, -0.55, 0.55);
+  state.slipT = Math.max(0, state.slipT - dt);
+  state.slipCD = Math.max(0, state.slipCD - dt);
+  if (state.slipT > 0) {       // barrel roll: full 360 over the slip window
+    ship.rotation.z = (1 - state.slipT / SLIP_DUR) * Math.PI * 2;
+  } else {
+    ship.rotation.z = THREE.MathUtils.clamp((state.shipX - state.targetX) * 0.22, -0.55, 0.55);
+  }
   ship.rotation.y = (state.shipX - state.targetX) * 0.04;
+
+  // bomb unlock moment
+  if (!state.bombAnnounced && bombUnlocked()) {
+    state.bombAnnounced = true;
+    zoneBanner('B O M B  U N L O C K E D', 'full boost bar + B levels the road ahead');
+    Sound.rankup();
+  }
   ship.userData.glow.scale.setScalar(1.8 + (state.boosting ? 1.4 : 0) + Math.random() * 0.3);
   shieldMesh.visible = state.shield;
   if (state.shield) shieldMesh.rotation.y += dt * 1.5;
 
-  // trail
+  // trail (denser afterimage while slipping)
   trailT -= dt;
   if (trailT <= 0) {
-    trailT = 0.022;
+    trailT = state.slipT > 0 ? 0.008 : 0.022;
     const t = trail[trailHead = (trailHead + 1) % trail.length];
     t.s.position.set(state.shipX, 0, 2.1);
     t.s.material.color.setHex(state.boosting ? 0x67e8f9 : sectorDef(state.sector).hex);
@@ -1499,7 +1544,7 @@ function loop(now) {
 
 showMenu();
 requestAnimationFrame(loop);
-window.__slip = { state, save, getObstacles: () => obstacles, crash, resetRun, applyPower, persist, showResults, bomb, fire };
+window.__slip = { state, save, getObstacles: () => obstacles, crash, resetRun, applyPower, persist, showResults, bomb, fire, slip };
 </script>
 </body>
 </html>
