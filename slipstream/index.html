@@ -32,7 +32,13 @@
   #boostwrap { height: 7px; background: var(--faint); border-radius: 4px; overflow: hidden; }
   #boostbar { height: 100%; width: 0%; background: var(--em); transition: width .08s linear; }
   #boostbar.on { background: var(--cy); }
+  #boostbar.armed { background: var(--am); animation: armed 1s infinite; }
+  @keyframes armed { 50% { filter: brightness(1.6); } }
   #blabel { font-size: 10px; color: var(--dim); margin-top: 6px; letter-spacing: 3px; }
+  #blabel.ready { color: var(--am); animation: armed 1s infinite; }
+  #flash { position: fixed; inset: 0; pointer-events: none; z-index: 7; background: #fff; opacity: 0; }
+  #flash.go { animation: flashout .5s ease-out; }
+  @keyframes flashout { 0% { opacity: .55; } 100% { opacity: 0; } }
   #shield { position: absolute; bottom: 20px; left: 20px; font-size: 13px; color: var(--dim); }
   #shield.on { color: var(--cy); }
   #powers { position: absolute; bottom: 20px; right: 20px; display: flex; gap: 8px; }
@@ -92,6 +98,7 @@
 </head>
 <body>
 <div id="vig"></div>
+<div id="flash"></div>
 <div id="hud">
   <div class="tl card"><div id="score">000000</div><div id="chain"></div></div>
   <div class="tr card" id="trbox"></div>
@@ -242,6 +249,11 @@ const Sound = {
     this.tone(85, { dur: 0.32, type: 'square', vol: 0.42, slide: -45 });
   },
   dry()    { this.tone(300, { dur: 0.045, type: 'square', vol: 0.12 }); },
+  bomb()   {                                               // deep rolling boom
+    this.tone(46, { dur: 1.0, type: 'square', vol: 0.5, slide: -18 });
+    this.tone(130, { dur: 0.55, type: 'sawtooth', vol: 0.38, slide: -80 });
+    this.tone(900, { dur: 0.3, type: 'sawtooth', vol: 0.18, slide: -700 });
+  },
   rankup() { [0,4,7,12].forEach((s,i)=>this.tone(440*Math.pow(2,(61+s-69)/12),{dur:0.4,type:'triangle',vol:0.3,when:i*0.12})); },
   crash()  {
     this.tone(90, { dur: 0.8, type: 'sawtooth', vol: 0.5, slide: -55 });
@@ -594,9 +606,67 @@ function blastHazard(o, b) {
   Sound.blast();
   try { navigator.vibrate && navigator.vibrate([12, 25, 35]); } catch (e) {}
 }
+function clearBomb() { state.bombT = -1; bombRing.material.opacity = 0; }
 function clearBolts() {
   for (const b of bolts) if (b.mesh) scene.remove(b.mesh);
   bolts = [];
+}
+
+/* ---------------- bomb ----------------
+   Armed when the boost bar is full. B detonates: consumes the whole
+   bar and rolls a shockwave forward that chain-detonates every hazard
+   in its path. The escape hatch for when you're cornered. */
+const bombRing = new THREE.Mesh(
+  new THREE.TorusGeometry(1, 0.5, 8, 56),
+  new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false })
+);
+bombRing.rotation.x = Math.PI / 2;
+scene.add(bombRing);
+const BOMB_RANGE = 280, BOMB_SPEED = 300;
+const flashEl = document.getElementById('flash');
+function bomb() {
+  if (state.mode !== 'play' || state.bombT >= 0) return;
+  if (state.boost < 100) { Sound.dry(); return; }
+  state.boost = 0;
+  state.bombT = 0;
+  state.bombs++;
+  state.shake = 16;
+  state.timeScale = 0.35;
+  state.camKick = 3;
+  bombRing.position.set(state.shipX, 0.25, 0);
+  flashEl.classList.remove('go'); void flashEl.offsetWidth; flashEl.classList.add('go');
+  popup(new THREE.Vector3(state.shipX, 3, -4), 'B O M B', 0xfbbf24, true);
+  burst(state.shipX, 0.6, 0, 120, 0xfbbf24, 30);
+  burst(state.shipX, 0.6, 0, 60, 0xffffff, 22);
+  Sound.bomb();
+  try { navigator.vibrate && navigator.vibrate([15, 30, 70, 30, 110]); } catch (e) {}
+}
+function destroyHazard(o, hex) {
+  o.dead = true;
+  if (o.mesh) scene.remove(o.mesh);
+  if (o.track) scene.remove(o.track);
+  const ox = o.mesh ? o.mesh.position.x : 0, oz = o.mesh ? o.mesh.position.z : 0;
+  burst(ox, 1.2, oz, 36, hex, 18);
+  addChain(1, hex, new THREE.Vector3(ox, 2.4, Math.max(oz, -220)), '', 50);
+}
+function updateBomb(dt) {
+  if (state.bombT < 0) return;
+  state.bombT += dt;
+  const r = state.bombT * BOMB_SPEED;
+  bombRing.scale.set(r + 1, r + 1, 1);
+  bombRing.material.opacity = Math.max(0, 0.85 - (r / BOMB_RANGE) * 0.85);
+  bombRing.position.x += (state.shipX - bombRing.position.x) * 0.04;
+  for (const o of obstacles) {
+    if (o.dead || !o.mesh) continue;
+    if (o.type !== 'box' && o.type !== 'rotator') continue;
+    const oz = o.mesh.position.z;
+    if (oz < 20 && oz > -r && oz > -BOMB_RANGE - 20) {
+      destroyHazard(o, 0xfbbf24);
+      Sound.blast();
+    }
+  }
+  if (r > BOMB_RANGE) { state.bombT = -1; bombRing.material.opacity = 0; }
 }
 
 /* ---------------- pattern choreography ----------------
@@ -713,7 +783,7 @@ const state = {
   shield: false,
   powers: { magnet: 0, overdrive: 0, phase: 0, x2: 0 },
   grazes: 0, gates: 0, orbs: 0, orbStreak: 0, maxMult: 1, powersUsed: 0, checkpoints: 0,
-  ammo: 0, fireCD: 0, camKick: 0, blasts: 0,
+  ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0,
   sector: 0, time: 0, timeScale: 1,
   nextSpawn: 130, nextPowerAt: 450, patternCount: 0,
   crashT: 0, countT: 0, shake: 0, killer: null,
@@ -730,7 +800,7 @@ function resetRun() {
     boost: 0, boosting: false, shield: false,
     powers: { magnet: 0, overdrive: 0, phase: 0, x2: 0 },
     grazes: 0, gates: 0, orbs: 0, orbStreak: 0, maxMult: 1, powersUsed: 0, checkpoints: 0,
-    ammo: 0, fireCD: 0, camKick: 0, blasts: 0,
+    ammo: 0, fireCD: 0, camKick: 0, blasts: 0, bombT: -1, bombs: 0,
     sector: 0, time: 0, timeScale: 1,
     nextSpawn: 130, nextPowerAt: 450, patternCount: 0,
     crashT: 0, shake: 0, killer: null,
@@ -738,6 +808,7 @@ function resetRun() {
   });
   pendingPower = null;
   clearBolts();
+  clearBomb();
   ship.visible = true;
   shieldMesh.visible = false; phaseMesh.visible = false;
   applySector(0, false);
@@ -873,6 +944,7 @@ addEventListener('keydown', (e) => {
     if (k === 'Escape' || k === 'Enter') showMenu();
   } else if (state.mode === 'play') {
     if (k === 'Escape') showPause();
+    else if (k.toLowerCase() === 'b') bomb();
   } else if (state.mode === 'pause') {
     if (k === 'Escape' || k === 'Enter') resume();
     else if (k.toLowerCase() === 'r') resetRun();
@@ -965,7 +1037,8 @@ function showHelp() {
   show(`
     <h1 class="logo" style="font-size:30px;letter-spacing:8px">HOW TO FLY</h1>
     <div class="help" style="margin-top:24px">
-      <b>A / D · ← → · mouse</b> — steer&nbsp;&nbsp;&nbsp;<b>SPACE / SHIFT</b> — boost&nbsp;&nbsp;&nbsp;<b>S</b> — fire railgun&nbsp;&nbsp;&nbsp;<b>ESC</b> — pause&nbsp;&nbsp;&nbsp;<b>[ ]</b> — volume<br><br>
+      <b>A / D · ← → · mouse</b> — steer&nbsp;&nbsp;&nbsp;<b>SPACE / SHIFT</b> — boost&nbsp;&nbsp;&nbsp;<b>S</b> — fire railgun&nbsp;&nbsp;&nbsp;<b>B</b> — bomb&nbsp;&nbsp;&nbsp;<b>ESC</b> — pause&nbsp;&nbsp;&nbsp;<b>[ ]</b> — volume<br><br>
+      <span class="am">BOMB</span> — when the boost bar is full it arms: B trades the whole bar for a shockwave that levels everything ahead. your escape hatch when cornered<br>
       <span class="em">GRAZE</span> — shave past hazards: bends time, builds your chain ×multiplier, charges boost<br>
       <span class="cy">GATES</span> — thread wall gaps for big chain jumps · <span class="em">orbs</span> trace the safe line through patterns<br>
       <span style="color:#e8edf4">CHECKPOINTS</span> — fly the big ring at each sector border: +500 and full boost<br><br>
@@ -1046,7 +1119,7 @@ function showResults() {
       <tr><td>grazes</td><td class="em">${state.grazes}</td></tr>
       <tr><td>gates · orbs · checkpoints</td><td>${state.gates} · ${state.orbs} · ${state.checkpoints}</td></tr>
       <tr><td>max multiplier</td><td class="cy">×${state.maxMult}</td></tr>
-      <tr><td>powers used</td><td>${state.powersUsed}${state.blasts ? ' · <span style="color:#fb7185">' + state.blasts + ' walls blasted</span>' : ''}</td></tr>
+      <tr><td>powers used</td><td>${state.powersUsed}${state.blasts ? ' · <span style="color:#fb7185">' + state.blasts + ' walls blasted</span>' : ''}${state.bombs ? ' · <span class="am">' + state.bombs + ' bomb' + (state.bombs > 1 ? 's' : '') + '</span>' : ''}</td></tr>
     </table>
     <div class="rankline">+${state.xpGained.toLocaleString()} xp · rank <span class="rk">${cur.name}</span>
       <div class="xpw"><i id="xpbar" style="width:0%"></i></div>
@@ -1072,6 +1145,7 @@ const boostEl = document.getElementById('boostbar');
 const shieldEl = document.getElementById('shield');
 const powersEl = document.getElementById('powers');
 const secbarEl = document.getElementById('secbar');
+const blabelEl = document.getElementById('blabel');
 const seclabelEl = document.getElementById('seclabel');
 const vigEl = document.getElementById('vig');
 function updateHUD() {
@@ -1085,7 +1159,10 @@ function updateHUD() {
     '<br><b>' + Math.round(state.dist).toLocaleString() + 'm</b>' +
     '<br><b>' + Math.round(state.speed * 3.6 * (state.boosting ? 1.55 : 1)) + '</b> km/h';
   boostEl.style.width = state.boost + '%';
-  boostEl.className = state.boosting ? 'on' : '';
+  const armed = state.boost >= 100 && state.bombT < 0;
+  boostEl.className = armed ? 'armed' : state.boosting ? 'on' : '';
+  blabelEl.textContent = armed ? 'BOMB READY · B' : 'B O O S T';
+  blabelEl.className = armed ? 'ready' : '';
   shieldEl.textContent = state.shield ? 'shield ◉' : 'shield —';
   shieldEl.className = 'card' + (state.shield ? ' on' : '');
   const secFrac = (state.dist % SECTOR_LEN) / SECTOR_LEN;
@@ -1258,6 +1335,7 @@ function update(rdt) {
     }
   }
   bolts = bolts.filter(b => !b.dead);
+  updateBomb(dt);
 
   // spawn
   if (state.dist > state.nextSpawn) spawnNext();
@@ -1421,7 +1499,7 @@ function loop(now) {
 
 showMenu();
 requestAnimationFrame(loop);
-window.__slip = { state, save, getObstacles: () => obstacles, crash, resetRun, applyPower, persist, showResults };
+window.__slip = { state, save, getObstacles: () => obstacles, crash, resetRun, applyPower, persist, showResults, bomb, fire };
 </script>
 </body>
 </html>

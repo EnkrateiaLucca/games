@@ -14,6 +14,8 @@ shaving past hazards bends time, builds your chain multiplier and charges boost.
   Phase → ×2 Score, placed at the riskiest point of each pattern
 - **Railgun**: press S to blast walls out of your way — recoil kick, slow-mo
   impacts, vibration on supported devices
+- **Bomb**: a full boost bar arms it — press B to trade the whole bar for a
+  shockwave that chain-detonates everything ahead (the cornered-escape hatch)
 - **Rank/XP progression** (DRIFTER → SINGULAR), local **top-10 leaderboard**,
   lifetime **metrics** including what kills you most
 - Checkpoint rings at sector borders, orb trails marking the safe line,
